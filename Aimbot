@@ -28,8 +28,9 @@ local BODY_OFFSET = Vector3.new(0, 0, 0) -- تعديل بسيط فوق/تحت ن
 local SNAP_STRENGTH = 1.0              -- 1.0 توجيه مباشر على الهدف
 local AUTO_FIRE = true                 -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
 local HOLD_TO_SHOOT = false            -- true للرشاش/الضغط المستمر، false للضغطة الواحدة
-local VISIBLE_GRACE_TIME = 0.12        -- مهلة قصيرة جداً بالثواني لمنع التبديل العشوائي
+local VISIBLE_GRACE_TIME = 0.14        -- مهلة قصيرة لمنع التبديل العشوائي أثناء الحركة
 local FIRE_COOLDOWN = 0.16             -- فاصل بين الضربات في وضع الضغطة الواحدة
+local RENDER_BIND_NAME = "UniversalAimbotCameraStep"
 
 local aimMode = "Torso"                -- "Head" أو "Torso"
 local aimEnabled = false
@@ -179,6 +180,13 @@ quickGuiBtn.Active = true
 quickGuiBtn.Draggable = true
 quickGuiBtn.Parent = screenGui
 
+local function getCurrentCamera()
+	if workspace.CurrentCamera then
+		camera = workspace.CurrentCamera
+	end
+	return camera
+end
+
 local function getTargetPart(char)
 	if not char then return nil end
 	if aimMode == "Head" then
@@ -215,7 +223,8 @@ local function isAlive(plr)
 end
 
 local function isPartVisible(targetChar, part)
-	local origin = camera.CFrame.Position
+	local cam = getCurrentCamera()
+	local origin = cam.CFrame.Position
 	local targetPos = part.Position + BODY_OFFSET
 	local direction = targetPos - origin
 
@@ -252,6 +261,7 @@ local function matchesQuery(plr)
 end
 
 local function getAimPosition(character, part)
+	local cam = getCurrentCamera()
 	local basePos = part.Position + BODY_OFFSET
 	if not PREDICTION_ENABLED then
 		return basePos
@@ -259,7 +269,7 @@ local function getAimPosition(character, part)
 
 	local root = character:FindFirstChild("HumanoidRootPart") or part
 	local velocity = root and root.AssemblyLinearVelocity or Vector3.zero
-	local origin = camera.CFrame.Position
+	local origin = cam.CFrame.Position
 	local dist = (basePos - origin).Magnitude
 
 	local timeToHit = 0
@@ -271,11 +281,10 @@ local function getAimPosition(character, part)
 end
 
 local function getClickCoords()
-	local vp = camera.ViewportSize
+	local vp = getCurrentCamera().ViewportSize
 	return math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
 end
 
--- البحث تلقائياً عن زر ضرب ظاهر في واجهات اللعبة
 local function findAutoGameFireButton()
 	if customFireButton and customFireButton.Parent then
 		return customFireButton
@@ -291,7 +300,7 @@ local function findAutoGameFireButton()
 			for _, desc in ipairs(gui:GetDescendants()) do
 				if desc:IsA("GuiObject") and desc.Visible and desc.AbsoluteSize.X > 14 and desc.AbsoluteSize.Y > 14 then
 					local n = string.lower(desc.Name)
-					local txt = desc:IsA("TextLabel") or desc:IsA("TextButton") and string.lower(desc.Text) or ""
+					local txt = (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.lower(desc.Text) or ""
 					for _, kw in ipairs(keywords) do
 						if string.find(n, kw, 1, true) or string.find(txt, kw, 1, true) then
 							return desc
@@ -347,26 +356,32 @@ local function performSingleShot()
 
 	if firedBtn then
 		task.delay(0.05, function()
-			triggerGuiObjectAtCenter(fireObj, false)
+			if not isClosed then
+				triggerGuiObjectAtCenter(fireObj, false)
+			end
+		end)
+		return true
+	end
+
+	if not firedTool then
+		local cx, cy = getClickCoords()
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+			task.delay(0.05, function()
+				if not isClosed then
+					pcall(function()
+						VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+					end)
+				end
+			end)
 		end)
 	end
 
-	local cx, cy = getClickCoords()
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-		task.delay(0.05, function()
-			pcall(function()
-				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-			end)
-		end)
-	end)
-
-	return firedTool or firedBtn or true
+	return true
 end
 
 local function setFiring(active)
 	if not AUTO_FIRE or isClosed then return end
-	local cx, cy = getClickCoords()
 	local fireObj = findAutoGameFireButton()
 
 	if HOLD_TO_SHOOT then
@@ -375,15 +390,18 @@ local function setFiring(active)
 			fireEquippedToolIfAny()
 			if fireObj then
 				triggerGuiObjectAtCenter(fireObj, true)
+			else
+				local cx, cy = getClickCoords()
+				pcall(function()
+					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+				end)
 			end
-			pcall(function()
-				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-			end)
 		elseif not active and isFiring then
 			isFiring = false
 			if fireObj then
 				triggerGuiObjectAtCenter(fireObj, false)
 			end
+			local cx, cy = getClickCoords()
 			pcall(function()
 				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
 			end)
@@ -397,7 +415,11 @@ local function setFiring(active)
 			lastShotTime = now
 			isFiring = true
 			task.spawn(function()
-				performSingleShot()
+				local ok = pcall(performSingleShot)
+				if not ok then
+					isFiring = false
+					return
+				end
 				task.wait(FIRE_COOLDOWN)
 				isFiring = false
 			end)
@@ -462,7 +484,7 @@ end
 
 local function pickSingleTargetUserId()
 	local hasQuery = (nameBox.Text or ""):match("%S") ~= nil
-	local origin = camera.CFrame.Position
+	local origin = getCurrentCamera().CFrame.Position
 	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
 	if myRoot then
 		origin = myRoot.Position
@@ -521,7 +543,6 @@ local function toggleGuiVisibility()
 	mainFrame.Visible = not mainFrame.Visible
 end
 
--- التقاط أي عنصر واجهة يضغط عليه اللاعب لتعيينه كزر ضرب الماب
 local function findGuiObjectAtPosition(pos)
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
@@ -548,6 +569,75 @@ local function findGuiObjectAtPosition(pos)
 	return nil
 end
 
+local function stepAimbot()
+	if isClosed then return end
+	if not aimEnabled or paused then
+		releaseLock()
+		return
+	end
+
+	local currentTarget = getPlayerByUserId(activeTargetUserId)
+
+	if activeTargetUserId then
+		if not isAlive(currentTarget) or not matchesQuery(currentTarget) then
+			releaseLock()
+			currentTarget = nil
+			updateUI("Dead")
+		else
+			local part = getTargetPart(currentTarget.Character)
+			if part and isPartVisible(currentTarget.Character, part) then
+				hiddenSince = nil
+			else
+				if not hiddenSince then
+					hiddenSince = os.clock()
+				elseif (os.clock() - hiddenSince) >= VISIBLE_GRACE_TIME then
+					releaseLock()
+					currentTarget = nil
+					updateUI("Hidden")
+				end
+			end
+		end
+	end
+
+	if not activeTargetUserId and not isPickingTarget then
+		isPickingTarget = true
+		local pickedId, mode = pickSingleTargetUserId()
+		activeTargetUserId = pickedId
+		hiddenSince = nil
+		currentTarget = getPlayerByUserId(activeTargetUserId)
+		updateUI(mode)
+		isPickingTarget = false
+	end
+
+	if not currentTarget or not isAlive(currentTarget) then
+		setFiring(false)
+		return
+	end
+
+	local part = getTargetPart(currentTarget.Character)
+	if not part then
+		setFiring(false)
+		return
+	end
+
+	local cam = getCurrentCamera()
+	local aimPos = getAimPosition(currentTarget.Character, part)
+	local currentPos = cam.CFrame.Position
+	local desiredCFrame = CFrame.lookAt(currentPos, aimPos)
+
+	if SNAP_STRENGTH >= 1 then
+		cam.CFrame = desiredCFrame
+	else
+		cam.CFrame = cam.CFrame:Lerp(desiredCFrame, math.clamp(SNAP_STRENGTH, 0.05, 1))
+	end
+
+	if not hiddenSince then
+		setFiring(true)
+	else
+		setFiring(false)
+	end
+end
+
 local function cleanupAndClose()
 	if isClosed then return end
 	isClosed = true
@@ -555,6 +645,10 @@ local function cleanupAndClose()
 	paused = false
 	isPickingFireBtn = false
 	releaseLock()
+
+	pcall(function()
+		RunService:UnbindFromRenderStep(RENDER_BIND_NAME)
+	end)
 
 	for _, conn in ipairs(connections) do
 		if conn and conn.Connected then
@@ -651,70 +745,4 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
-table.insert(connections, RunService.RenderStepped:Connect(function()
-	if isClosed then return end
-	if not aimEnabled or paused then
-		releaseLock()
-		return
-	end
-
-	local currentTarget = getPlayerByUserId(activeTargetUserId)
-
-	if activeTargetUserId then
-		if not isAlive(currentTarget) or not matchesQuery(currentTarget) then
-			releaseLock()
-			currentTarget = nil
-			updateUI("Dead")
-		else
-			local part = getTargetPart(currentTarget.Character)
-			if part and isPartVisible(currentTarget.Character, part) then
-				hiddenSince = nil
-			else
-				if not hiddenSince then
-					hiddenSince = os.clock()
-				elseif (os.clock() - hiddenSince) >= VISIBLE_GRACE_TIME then
-					releaseLock()
-					currentTarget = nil
-					updateUI("Hidden")
-				end
-			end
-		end
-	end
-
-	if not activeTargetUserId and not isPickingTarget then
-		isPickingTarget = true
-		local pickedId, mode = pickSingleTargetUserId()
-		activeTargetUserId = pickedId
-		hiddenSince = nil
-		currentTarget = getPlayerByUserId(activeTargetUserId)
-		updateUI(mode)
-		isPickingTarget = false
-	end
-
-	if not currentTarget or not isAlive(currentTarget) then
-		setFiring(false)
-		return
-	end
-
-	local part = getTargetPart(currentTarget.Character)
-	if not part then
-		setFiring(false)
-		return
-	end
-
-	local aimPos = getAimPosition(currentTarget.Character, part)
-	local currentPos = camera.CFrame.Position
-	local desiredCFrame = CFrame.lookAt(currentPos, aimPos)
-
-	if SNAP_STRENGTH >= 1 then
-		camera.CFrame = desiredCFrame
-	else
-		camera.CFrame = camera.CFrame:Lerp(desiredCFrame, math.clamp(SNAP_STRENGTH, 0.05, 1))
-	end
-
-	if not hiddenSince then
-		setFiring(true)
-	else
-		setFiring(false)
-	end
-end))
+RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.Camera.Value + 1, stepAimbot)
