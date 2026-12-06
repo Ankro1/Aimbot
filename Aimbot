@@ -1,0 +1,487 @@
+-- LocalScript يوضع داخل StarterPlayerScripts (أو يُنفذ عبر Executor)
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
+
+local env = (typeof(getgenv) == "function") and getgenv() or _G
+
+if env.AimbotInstance and type(env.AimbotInstance.Cleanup) == "function" then
+	pcall(function()
+		env.AimbotInstance.Cleanup()
+	end)
+end
+
+local player = Players.LocalPlayer
+local camera = workspace.CurrentCamera
+local playerGui = player:WaitForChild("PlayerGui")
+
+local oldGui = playerGui:FindFirstChild("AimbotGui")
+if oldGui then
+	oldGui:Destroy()
+end
+
+-- إعدادات قابلة للتعديل حسب السلاح واللعبة
+local PREDICTION_ENABLED = false -- فعّلها فقط لو الطلقة بطيئة جداً ومحتاجة توقع حركة الهدف
+local BULLET_SPEED = 450         -- تُستخدم فقط لو PREDICTION_ENABLED = true
+local BODY_OFFSET = Vector3.new(0, 0, 0) -- تعديل بسيط فوق/تحت نقطة التصويب
+local SNAP_STRENGTH = 1.0        -- 1.0 توجيه مباشر على الهدف
+local AUTO_FIRE = true           -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
+local HOLD_TO_SHOOT = false      -- true للرشاش/الضغط المستمر، false للضغطة الواحدة
+local VISIBLE_GRACE_TIME = 0.12  -- مهلة قصيرة جداً بالثواني لمنع التبديل العشوائي
+
+local aimMode = "Torso"          -- "Head" أو "Torso"
+local aimEnabled = false
+local altPaused = false
+local isClosed = false
+local activeTargetUserId = nil
+local hiddenSince = nil
+local isFiring = false
+local isPickingTarget = false
+local connections = {}
+
+-- إنشاء واجهة GUI
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "AimbotGui"
+screenGui.ResetOnSpawn = false
+screenGui.Parent = playerGui
+
+local mainFrame = Instance.new("Frame")
+mainFrame.Size = UDim2.new(0, 260, 0, 192)
+mainFrame.Position = UDim2.new(0.5, -130, 0.2, 0)
+mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
+mainFrame.BorderSizePixel = 0
+mainFrame.Active = true
+mainFrame.Draggable = true
+mainFrame.Parent = screenGui
+
+local titleLabel = Instance.new("TextLabel")
+titleLabel.Size = UDim2.new(1, -34, 0, 30)
+titleLabel.Position = UDim2.new(0, 0, 0, 0)
+titleLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+titleLabel.Text = "Head / Torso Aimbot (C: GUI)"
+titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+titleLabel.Font = Enum.Font.GothamBold
+titleLabel.TextSize = 13
+titleLabel.Parent = mainFrame
+
+local closeBtn = Instance.new("TextButton")
+closeBtn.Size = UDim2.new(0, 34, 0, 30)
+closeBtn.Position = UDim2.new(1, -34, 0, 0)
+closeBtn.BackgroundColor3 = Color3.fromRGB(160, 35, 45)
+closeBtn.Text = "X"
+closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+closeBtn.Font = Enum.Font.GothamBold
+closeBtn.TextSize = 14
+closeBtn.Parent = mainFrame
+
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.new(1, -20, 0, 32)
+nameBox.Position = UDim2.new(0, 10, 0, 36)
+nameBox.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
+nameBox.PlaceholderText = "جزء من اليوزر (أو فاضي للأقرب)"
+nameBox.Text = ""
+nameBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+nameBox.Font = Enum.Font.Gotham
+nameBox.TextSize = 12
+nameBox.ClearTextOnFocus = false
+nameBox.Parent = mainFrame
+
+-- أزرار اختيار Head و Torso
+local headBtn = Instance.new("TextButton")
+headBtn.Size = UDim2.new(0.5, -13, 0, 30)
+headBtn.Position = UDim2.new(0, 10, 0, 74)
+headBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
+headBtn.Text = "Head"
+headBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+headBtn.Font = Enum.Font.GothamBold
+headBtn.TextSize = 12
+headBtn.Parent = mainFrame
+
+local torsoBtn = Instance.new("TextButton")
+torsoBtn.Size = UDim2.new(0.5, -13, 0, 30)
+torsoBtn.Position = UDim2.new(0.5, 3, 0, 74)
+torsoBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 200)
+torsoBtn.Text = "Torso"
+torsoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+torsoBtn.Font = Enum.Font.GothamBold
+torsoBtn.TextSize = 12
+torsoBtn.Parent = mainFrame
+
+local statusLabel = Instance.new("TextLabel")
+statusLabel.Size = UDim2.new(1, -20, 0, 22)
+statusLabel.Position = UDim2.new(0, 10, 0, 110)
+statusLabel.BackgroundTransparency = 1
+statusLabel.Text = "Status: OFF | Mode: Torso | Lock: None"
+statusLabel.TextColor3 = Color3.fromRGB(190, 190, 190)
+statusLabel.Font = Enum.Font.Gotham
+statusLabel.TextSize = 11
+statusLabel.Parent = mainFrame
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(1, -20, 0, 36)
+toggleBtn.Position = UDim2.new(0, 10, 0, 140)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+toggleBtn.Text = "Aimbot: OFF (R) | Hold Alt: Pause"
+toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 12
+toggleBtn.Parent = mainFrame
+
+-- إرجاع الجزء المطلوب حسب الوضع (Head أو Torso)
+local function getTargetPart(char)
+	if not char then return nil end
+	if aimMode == "Head" then
+		return char:FindFirstChild("Head")
+			or char:FindFirstChild("HumanoidRootPart")
+			or char:FindFirstChild("UpperTorso")
+			or char:FindFirstChild("Torso")
+	else
+		return char:FindFirstChild("HumanoidRootPart")
+			or char:FindFirstChild("UpperTorso")
+			or char:FindFirstChild("Torso")
+			or char:FindFirstChild("Head")
+	end
+end
+
+local function getPlayerByUserId(userId)
+	if not userId then return nil end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr.UserId == userId then
+			return plr
+		end
+	end
+	return nil
+end
+
+local function isAlive(plr)
+	if not plr or plr == player or not plr.Parent then
+		return false
+	end
+	local char = plr.Character
+	local part = getTargetPart(char)
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	return part ~= nil and hum ~= nil and hum.Health > 0
+end
+
+local function isPartVisible(targetChar, part)
+	local origin = camera.CFrame.Position
+	local targetPos = part.Position + BODY_OFFSET
+	local direction = targetPos - origin
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local filterList = {}
+	if player.Character then
+		table.insert(filterList, player.Character)
+	end
+	params.FilterDescendantsInstances = filterList
+	params.IgnoreWater = true
+
+	local result = workspace:Raycast(origin, direction, params)
+	if not result then
+		return true
+	end
+
+	local hitPart = result.Instance
+	if hitPart:IsA("BasePart") and (hitPart.Transparency >= 0.9 or not hitPart.CanCollide) then
+		return true
+	end
+
+	return hitPart:IsDescendantOf(targetChar)
+end
+
+local function matchesQuery(plr)
+	local q = string.lower(nameBox.Text or "")
+	if not q:match("%S") then
+		return true
+	end
+	local uMatch = string.find(string.lower(plr.Name), q, 1, true)
+	local dMatch = string.find(string.lower(plr.DisplayName), q, 1, true)
+	return (uMatch ~= nil or dMatch ~= nil)
+end
+
+local function getAimPosition(character, part)
+	local basePos = part.Position + BODY_OFFSET
+	if not PREDICTION_ENABLED then
+		return basePos
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart") or part
+	local velocity = root and root.AssemblyLinearVelocity or Vector3.zero
+	local origin = camera.CFrame.Position
+	local dist = (basePos - origin).Magnitude
+
+	local timeToHit = 0
+	if BULLET_SPEED > 0 then
+		timeToHit = dist / BULLET_SPEED
+	end
+
+	return basePos + (velocity * timeToHit)
+end
+
+local function getClickCoords()
+	local vp = camera.ViewportSize
+	return math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
+end
+
+local function setFiring(active)
+	if not AUTO_FIRE or isClosed then return end
+	local cx, cy = getClickCoords()
+
+	if HOLD_TO_SHOOT then
+		if active and not isFiring then
+			isFiring = true
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+			end)
+		elseif not active and isFiring then
+			isFiring = false
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+			end)
+		end
+	else
+		if active and not isFiring then
+			isFiring = true
+			task.spawn(function()
+				pcall(function()
+					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+				end)
+				task.wait(0.05)
+				pcall(function()
+					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+				end)
+				task.wait(0.14)
+				isFiring = false
+			end)
+		end
+	end
+end
+
+local function updateModeButtons()
+	if isClosed then return end
+	if aimMode == "Head" then
+		headBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 200)
+		torsoBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
+	else
+		headBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
+		torsoBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 200)
+	end
+end
+
+local function updateUI(modeText)
+	if isClosed then return end
+	updateModeButtons()
+	local stateStr = aimEnabled and (altPaused and "PAUSED (Alt)" or "ON") or "OFF"
+	local lockedPlr = getPlayerByUserId(activeTargetUserId)
+	local plrName = lockedPlr and lockedPlr.Name or "None"
+	statusLabel.Text = string.format("%s | %s | Lock: %s (%s)", stateStr, aimMode, plrName, modeText or "")
+end
+
+local function releaseLock()
+	activeTargetUserId = nil
+	hiddenSince = nil
+	if isFiring then
+		isFiring = false
+		local cx, cy = getClickCoords()
+		pcall(function()
+			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+		end)
+	end
+end
+
+local function pickSingleTargetUserId()
+	local hasQuery = (nameBox.Text or ""):match("%S") ~= nil
+	local origin = camera.CFrame.Position
+	local myRoot = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	if myRoot then
+		origin = myRoot.Position
+	end
+
+	local chosenPlr = nil
+	local shortestDist = math.huge
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isAlive(plr) and matchesQuery(plr) then
+			local part = getTargetPart(plr.Character)
+			if part and isPartVisible(plr.Character, part) then
+				local dist = (part.Position - origin).Magnitude
+				if dist < shortestDist then
+					shortestDist = dist
+					chosenPlr = plr
+				end
+			end
+		end
+	end
+
+	if chosenPlr then
+		return chosenPlr.UserId, hasQuery and "Locked Name" or "Locked 1st"
+	end
+
+	return nil, "Searching"
+end
+
+local function setAimbotState(state)
+	if isClosed then return end
+	aimEnabled = state
+	if aimEnabled then
+		toggleBtn.Text = "Aimbot: ON (R) | Hold Alt: Pause"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
+	else
+		toggleBtn.Text = "Aimbot: OFF (R) | Hold Alt: Pause"
+		toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
+		releaseLock()
+	end
+	updateUI("")
+end
+
+local function selectAimMode(newMode)
+	if isClosed then return end
+	aimMode = newMode
+	releaseLock()
+	if not aimEnabled then
+		setAimbotState(true)
+	else
+		updateUI("Mode:" .. aimMode)
+	end
+end
+
+local function toggleGuiVisibility()
+	if isClosed or not mainFrame then return end
+	mainFrame.Visible = not mainFrame.Visible
+end
+
+local function cleanupAndClose()
+	if isClosed then return end
+	isClosed = true
+	aimEnabled = false
+	altPaused = false
+	releaseLock()
+
+	for _, conn in ipairs(connections) do
+		if conn and conn.Connected then
+			conn:Disconnect()
+		end
+	end
+	table.clear(connections)
+
+	if screenGui and screenGui.Parent then
+		screenGui:Destroy()
+	end
+
+	if env.AimbotInstance then
+		env.AimbotInstance = nil
+	end
+end
+
+env.AimbotInstance = {
+	Cleanup = cleanupAndClose,
+}
+
+table.insert(connections, headBtn.MouseButton1Click:Connect(function()
+	selectAimMode("Head")
+end))
+
+table.insert(connections, torsoBtn.MouseButton1Click:Connect(function()
+	selectAimMode("Torso")
+end))
+
+table.insert(connections, closeBtn.MouseButton1Click:Connect(cleanupAndClose))
+
+table.insert(connections, toggleBtn.MouseButton1Click:Connect(function()
+	setAimbotState(not aimEnabled)
+end))
+
+table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if isClosed then return end
+	if input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt then
+		altPaused = true
+		releaseLock()
+		updateUI("Alt")
+		return
+	end
+
+	if gameProcessed then return end
+	if input.KeyCode == Enum.KeyCode.R then
+		setAimbotState(not aimEnabled)
+	elseif input.KeyCode == Enum.KeyCode.C then
+		toggleGuiVisibility()
+	end
+end))
+
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if isClosed then return end
+	if input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt then
+		altPaused = false
+		updateUI("")
+	end
+end))
+
+table.insert(connections, RunService.RenderStepped:Connect(function()
+	if isClosed then return end
+	if not aimEnabled or altPaused then
+		releaseLock()
+		return
+	end
+
+	local currentTarget = getPlayerByUserId(activeTargetUserId)
+
+	if activeTargetUserId then
+		if not isAlive(currentTarget) or not matchesQuery(currentTarget) then
+			releaseLock()
+			currentTarget = nil
+			updateUI("Dead")
+		else
+			local part = getTargetPart(currentTarget.Character)
+			if part and isPartVisible(currentTarget.Character, part) then
+				hiddenSince = nil
+			else
+				if not hiddenSince then
+					hiddenSince = os.clock()
+				elseif (os.clock() - hiddenSince) >= VISIBLE_GRACE_TIME then
+					releaseLock()
+					currentTarget = nil
+					updateUI("Hidden")
+				end
+			end
+		end
+	end
+
+	if not activeTargetUserId and not isPickingTarget then
+		isPickingTarget = true
+		local pickedId, mode = pickSingleTargetUserId()
+		activeTargetUserId = pickedId
+		hiddenSince = nil
+		currentTarget = getPlayerByUserId(activeTargetUserId)
+		updateUI(mode)
+		isPickingTarget = false
+	end
+
+	if not currentTarget or not isAlive(currentTarget) then
+		setFiring(false)
+		return
+	end
+
+	local part = getTargetPart(currentTarget.Character)
+	if not part then
+		setFiring(false)
+		return
+	end
+
+	local aimPos = getAimPosition(currentTarget.Character, part)
+	local currentPos = camera.CFrame.Position
+	local desiredCFrame = CFrame.lookAt(currentPos, aimPos)
+
+	if SNAP_STRENGTH >= 1 then
+		camera.CFrame = desiredCFrame
+	else
+		camera.CFrame = camera.CFrame:Lerp(desiredCFrame, math.clamp(SNAP_STRENGTH, 0.05, 1))
+	end
+
+	if not hiddenSince then
+		setFiring(true)
+	else
+		setFiring(false)
+	end
+end))
