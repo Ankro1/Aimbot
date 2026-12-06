@@ -22,33 +22,38 @@ if oldGui then
 end
 
 -- إعدادات قابلة للتعديل حسب السلاح واللعبة
-local PREDICTION_ENABLED = false -- فعّلها فقط لو الطلقة بطيئة جداً ومحتاجة توقع حركة الهدف
-local BULLET_SPEED = 450         -- تُستخدم فقط لو PREDICTION_ENABLED = true
+local PREDICTION_ENABLED = false       -- فعّلها فقط لو الطلقة بطيئة جداً ومحتاجة توقع حركة الهدف
+local BULLET_SPEED = 450               -- تُستخدم فقط لو PREDICTION_ENABLED = true
 local BODY_OFFSET = Vector3.new(0, 0, 0) -- تعديل بسيط فوق/تحت نقطة التصويب
-local SNAP_STRENGTH = 1.0        -- 1.0 توجيه مباشر على الهدف
-local AUTO_FIRE = true           -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
-local HOLD_TO_SHOOT = false      -- true للرشاش/الضغط المستمر، false للضغطة الواحدة
-local VISIBLE_GRACE_TIME = 0.12  -- مهلة قصيرة جداً بالثواني لمنع التبديل العشوائي
+local SNAP_STRENGTH = 1.0              -- 1.0 توجيه مباشر على الهدف
+local AUTO_FIRE = true                 -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
+local HOLD_TO_SHOOT = false            -- true للرشاش/الضغط المستمر، false للضغطة الواحدة
+local VISIBLE_GRACE_TIME = 0.12        -- مهلة قصيرة جداً بالثواني لمنع التبديل العشوائي
+local FIRE_COOLDOWN = 0.16             -- فاصل بين الضربات في وضع الضغطة الواحدة
 
-local aimMode = "Torso"          -- "Head" أو "Torso"
+local aimMode = "Torso"                -- "Head" أو "Torso"
 local aimEnabled = false
-local altPaused = false
+local paused = false
 local isClosed = false
+local isPickingFireBtn = false
+local customFireButton = nil
 local activeTargetUserId = nil
 local hiddenSince = nil
 local isFiring = false
 local isPickingTarget = false
+local lastShotTime = 0
 local connections = {}
 
--- إنشاء واجهة GUI
+-- إنشاء واجهة GUI متوافقة مع الموبايل/التلفون والكمبيوتر
 local screenGui = Instance.new("ScreenGui")
 screenGui.Name = "AimbotGui"
 screenGui.ResetOnSpawn = false
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
 screenGui.Parent = playerGui
 
 local mainFrame = Instance.new("Frame")
-mainFrame.Size = UDim2.new(0, 260, 0, 192)
-mainFrame.Position = UDim2.new(0.5, -130, 0.2, 0)
+mainFrame.Size = UDim2.new(0, 276, 0, 266)
+mainFrame.Position = UDim2.new(0.5, -138, 0.14, 0)
 mainFrame.BackgroundColor3 = Color3.fromRGB(25, 25, 30)
 mainFrame.BorderSizePixel = 0
 mainFrame.Active = true
@@ -56,18 +61,18 @@ mainFrame.Draggable = true
 mainFrame.Parent = screenGui
 
 local titleLabel = Instance.new("TextLabel")
-titleLabel.Size = UDim2.new(1, -34, 0, 30)
+titleLabel.Size = UDim2.new(1, -36, 0, 32)
 titleLabel.Position = UDim2.new(0, 0, 0, 0)
 titleLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-titleLabel.Text = "Head / Torso Aimbot (C: GUI)"
+titleLabel.Text = "Universal Aimbot (C: GUI)"
 titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextSize = 13
 titleLabel.Parent = mainFrame
 
 local closeBtn = Instance.new("TextButton")
-closeBtn.Size = UDim2.new(0, 34, 0, 30)
-closeBtn.Position = UDim2.new(1, -34, 0, 0)
+closeBtn.Size = UDim2.new(0, 36, 0, 32)
+closeBtn.Position = UDim2.new(1, -36, 0, 0)
 closeBtn.BackgroundColor3 = Color3.fromRGB(160, 35, 45)
 closeBtn.Text = "X"
 closeBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -76,8 +81,8 @@ closeBtn.TextSize = 14
 closeBtn.Parent = mainFrame
 
 local nameBox = Instance.new("TextBox")
-nameBox.Size = UDim2.new(1, -20, 0, 32)
-nameBox.Position = UDim2.new(0, 10, 0, 36)
+nameBox.Size = UDim2.new(1, -20, 0, 34)
+nameBox.Position = UDim2.new(0, 10, 0, 38)
 nameBox.BackgroundColor3 = Color3.fromRGB(35, 35, 42)
 nameBox.PlaceholderText = "جزء من اليوزر (أو فاضي للأقرب)"
 nameBox.Text = ""
@@ -89,8 +94,8 @@ nameBox.Parent = mainFrame
 
 -- أزرار اختيار Head و Torso
 local headBtn = Instance.new("TextButton")
-headBtn.Size = UDim2.new(0.5, -13, 0, 30)
-headBtn.Position = UDim2.new(0, 10, 0, 74)
+headBtn.Size = UDim2.new(0.5, -13, 0, 32)
+headBtn.Position = UDim2.new(0, 10, 0, 78)
 headBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
 headBtn.Text = "Head"
 headBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -99,8 +104,8 @@ headBtn.TextSize = 12
 headBtn.Parent = mainFrame
 
 local torsoBtn = Instance.new("TextButton")
-torsoBtn.Size = UDim2.new(0.5, -13, 0, 30)
-torsoBtn.Position = UDim2.new(0.5, 3, 0, 74)
+torsoBtn.Size = UDim2.new(0.5, -13, 0, 32)
+torsoBtn.Position = UDim2.new(0.5, 3, 0, 78)
 torsoBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 200)
 torsoBtn.Text = "Torso"
 torsoBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
@@ -108,27 +113,72 @@ torsoBtn.Font = Enum.Font.GothamBold
 torsoBtn.TextSize = 12
 torsoBtn.Parent = mainFrame
 
+-- أزرار تحديد زر ضرب الماب يدوياً أو مسحه
+local pickFireBtn = Instance.new("TextButton")
+pickFireBtn.Size = UDim2.new(0.68, -13, 0, 32)
+pickFireBtn.Position = UDim2.new(0, 10, 0, 116)
+pickFireBtn.BackgroundColor3 = Color3.fromRGB(70, 65, 110)
+pickFireBtn.Text = "Pick Map Fire Btn"
+pickFireBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+pickFireBtn.Font = Enum.Font.GothamBold
+pickFireBtn.TextSize = 11
+pickFireBtn.Parent = mainFrame
+
+local clearFireBtn = Instance.new("TextButton")
+clearFireBtn.Size = UDim2.new(0.32, -10, 0, 32)
+clearFireBtn.Position = UDim2.new(0.68, 0, 0, 116)
+clearFireBtn.BackgroundColor3 = Color3.fromRGB(85, 55, 60)
+clearFireBtn.Text = "Reset Btn"
+clearFireBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+clearFireBtn.Font = Enum.Font.GothamBold
+clearFireBtn.TextSize = 11
+clearFireBtn.Parent = mainFrame
+
 local statusLabel = Instance.new("TextLabel")
-statusLabel.Size = UDim2.new(1, -20, 0, 22)
-statusLabel.Position = UDim2.new(0, 10, 0, 110)
+statusLabel.Size = UDim2.new(1, -20, 0, 28)
+statusLabel.Position = UDim2.new(0, 10, 0, 152)
 statusLabel.BackgroundTransparency = 1
-statusLabel.Text = "Status: OFF | Mode: Torso | Lock: None"
+statusLabel.TextWrapped = true
+statusLabel.Text = "Status: OFF | Torso | Lock: None"
 statusLabel.TextColor3 = Color3.fromRGB(190, 190, 190)
 statusLabel.Font = Enum.Font.Gotham
 statusLabel.TextSize = 11
 statusLabel.Parent = mainFrame
 
+-- زر تشغيل/إيقاف وزر Pause للموبايل والتلفون
 local toggleBtn = Instance.new("TextButton")
-toggleBtn.Size = UDim2.new(1, -20, 0, 36)
-toggleBtn.Position = UDim2.new(0, 10, 0, 140)
+toggleBtn.Size = UDim2.new(0.66, -13, 0, 40)
+toggleBtn.Position = UDim2.new(0, 10, 0, 186)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
-toggleBtn.Text = "Aimbot: OFF (R) | Hold Alt: Pause"
+toggleBtn.Text = "Aimbot: OFF (R)"
 toggleBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 12
 toggleBtn.Parent = mainFrame
 
--- إرجاع الجزء المطلوب حسب الوضع (Head أو Torso)
+local pauseBtn = Instance.new("TextButton")
+pauseBtn.Size = UDim2.new(0.34, -10, 0, 40)
+pauseBtn.Position = UDim2.new(0.66, 0, 0, 186)
+pauseBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 95)
+pauseBtn.Text = "Pause"
+pauseBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+pauseBtn.Font = Enum.Font.GothamBold
+pauseBtn.TextSize = 12
+pauseBtn.Parent = mainFrame
+
+-- زر عائم صغير على الشاشة لإظهار/إخفاء الواجهة بسهولة على التلفون
+local quickGuiBtn = Instance.new("TextButton")
+quickGuiBtn.Size = UDim2.new(0, 56, 0, 34)
+quickGuiBtn.Position = UDim2.new(0, 12, 0.5, -17)
+quickGuiBtn.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
+quickGuiBtn.Text = "GUI"
+quickGuiBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
+quickGuiBtn.Font = Enum.Font.GothamBold
+quickGuiBtn.TextSize = 12
+quickGuiBtn.Active = true
+quickGuiBtn.Draggable = true
+quickGuiBtn.Parent = screenGui
+
 local function getTargetPart(char)
 	if not char then return nil end
 	if aimMode == "Head" then
@@ -225,34 +275,130 @@ local function getClickCoords()
 	return math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
 end
 
+-- البحث تلقائياً عن زر ضرب ظاهر في واجهات اللعبة
+local function findAutoGameFireButton()
+	if customFireButton and customFireButton.Parent then
+		return customFireButton
+	end
+
+	local keywords = {
+		"fire", "shoot", "attack", "trigger", "hit", "punch", "slash",
+		"cast", "use", "blast", "bang", "gun", "weapon", "fight"
+	}
+
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if desc:IsA("GuiObject") and desc.Visible and desc.AbsoluteSize.X > 14 and desc.AbsoluteSize.Y > 14 then
+					local n = string.lower(desc.Name)
+					local txt = desc:IsA("TextLabel") or desc:IsA("TextButton") and string.lower(desc.Text) or ""
+					for _, kw in ipairs(keywords) do
+						if string.find(n, kw, 1, true) or string.find(txt, kw, 1, true) then
+							return desc
+						end
+					end
+				end
+			end
+		end
+	end
+	return nil
+end
+
+local function triggerGuiObjectAtCenter(guiObj, pressDown)
+	if not guiObj or not guiObj.Parent then return false end
+	local centerX = math.floor(guiObj.AbsolutePosition.X + guiObj.AbsoluteSize.X * 0.5)
+	local centerY = math.floor(guiObj.AbsolutePosition.Y + guiObj.AbsoluteSize.Y * 0.5)
+	if centerX <= 0 and centerY <= 0 then return false end
+
+	if guiObj:IsA("GuiButton") and pressDown then
+		pcall(function()
+			if typeof(firesignal) == "function" then
+				firesignal(guiObj.MouseButton1Down)
+				firesignal(guiObj.MouseButton1Click)
+				firesignal(guiObj.Activated)
+			end
+		end)
+	end
+
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, pressDown, game, 1)
+	end)
+	return true
+end
+
+local function fireEquippedToolIfAny()
+	local char = player.Character
+	if not char then return false end
+	for _, item in ipairs(char:GetChildren()) do
+		if item:IsA("Tool") then
+			pcall(function()
+				item:Activate()
+			end)
+			return true
+		end
+	end
+	return false
+end
+
+local function performSingleShot()
+	local firedTool = fireEquippedToolIfAny()
+	local fireObj = findAutoGameFireButton()
+	local firedBtn = triggerGuiObjectAtCenter(fireObj, true)
+
+	if firedBtn then
+		task.delay(0.05, function()
+			triggerGuiObjectAtCenter(fireObj, false)
+		end)
+	end
+
+	local cx, cy = getClickCoords()
+	pcall(function()
+		VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
+		task.delay(0.05, function()
+			pcall(function()
+				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
+			end)
+		end)
+	end)
+
+	return firedTool or firedBtn or true
+end
+
 local function setFiring(active)
 	if not AUTO_FIRE or isClosed then return end
 	local cx, cy = getClickCoords()
+	local fireObj = findAutoGameFireButton()
 
 	if HOLD_TO_SHOOT then
 		if active and not isFiring then
 			isFiring = true
+			fireEquippedToolIfAny()
+			if fireObj then
+				triggerGuiObjectAtCenter(fireObj, true)
+			end
 			pcall(function()
 				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
 			end)
 		elseif not active and isFiring then
 			isFiring = false
+			if fireObj then
+				triggerGuiObjectAtCenter(fireObj, false)
+			end
 			pcall(function()
 				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
 			end)
 		end
 	else
 		if active and not isFiring then
+			local now = os.clock()
+			if (now - lastShotTime) < FIRE_COOLDOWN then
+				return
+			end
+			lastShotTime = now
 			isFiring = true
 			task.spawn(function()
-				pcall(function()
-					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-				end)
-				task.wait(0.05)
-				pcall(function()
-					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-				end)
-				task.wait(0.14)
+				performSingleShot()
+				task.wait(FIRE_COOLDOWN)
 				isFiring = false
 			end)
 		end
@@ -268,12 +414,31 @@ local function updateModeButtons()
 		headBtn.BackgroundColor3 = Color3.fromRGB(55, 55, 68)
 		torsoBtn.BackgroundColor3 = Color3.fromRGB(60, 120, 200)
 	end
+
+	if paused then
+		pauseBtn.BackgroundColor3 = Color3.fromRGB(210, 145, 35)
+		pauseBtn.Text = "Resume"
+	else
+		pauseBtn.BackgroundColor3 = Color3.fromRGB(80, 80, 95)
+		pauseBtn.Text = "Pause"
+	end
+
+	if isPickingFireBtn then
+		pickFireBtn.BackgroundColor3 = Color3.fromRGB(215, 150, 30)
+		pickFireBtn.Text = "Tap Map Fire Btn..."
+	elseif customFireButton then
+		pickFireBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 95)
+		pickFireBtn.Text = "Btn: " .. customFireButton.Name
+	else
+		pickFireBtn.BackgroundColor3 = Color3.fromRGB(70, 65, 110)
+		pickFireBtn.Text = "Pick Map Fire Btn"
+	end
 end
 
 local function updateUI(modeText)
 	if isClosed then return end
 	updateModeButtons()
-	local stateStr = aimEnabled and (altPaused and "PAUSED (Alt)" or "ON") or "OFF"
+	local stateStr = aimEnabled and (paused and "PAUSED" or "ON") or "OFF"
 	local lockedPlr = getPlayerByUserId(activeTargetUserId)
 	local plrName = lockedPlr and lockedPlr.Name or "None"
 	statusLabel.Text = string.format("%s | %s | Lock: %s (%s)", stateStr, aimMode, plrName, modeText or "")
@@ -285,6 +450,10 @@ local function releaseLock()
 	if isFiring then
 		isFiring = false
 		local cx, cy = getClickCoords()
+		local fireObj = findAutoGameFireButton()
+		if fireObj then
+			triggerGuiObjectAtCenter(fireObj, false)
+		end
 		pcall(function()
 			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
 		end)
@@ -326,10 +495,10 @@ local function setAimbotState(state)
 	if isClosed then return end
 	aimEnabled = state
 	if aimEnabled then
-		toggleBtn.Text = "Aimbot: ON (R) | Hold Alt: Pause"
+		toggleBtn.Text = "Aimbot: ON (R)"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(45, 165, 85)
 	else
-		toggleBtn.Text = "Aimbot: OFF (R) | Hold Alt: Pause"
+		toggleBtn.Text = "Aimbot: OFF (R)"
 		toggleBtn.BackgroundColor3 = Color3.fromRGB(180, 50, 50)
 		releaseLock()
 	end
@@ -352,11 +521,39 @@ local function toggleGuiVisibility()
 	mainFrame.Visible = not mainFrame.Visible
 end
 
+-- التقاط أي عنصر واجهة يضغط عليه اللاعب لتعيينه كزر ضرب الماب
+local function findGuiObjectAtPosition(pos)
+	for _, gui in ipairs(playerGui:GetChildren()) do
+		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
+			local bestObj = nil
+			local bestArea = math.huge
+			for _, desc in ipairs(gui:GetDescendants()) do
+				if desc:IsA("GuiObject") and desc.Visible then
+					local p = desc.AbsolutePosition
+					local s = desc.AbsoluteSize
+					if pos.X >= p.X and pos.X <= (p.X + s.X) and pos.Y >= p.Y and pos.Y <= (p.Y + s.Y) then
+						local area = s.X * s.Y
+						if area > 0 and area < bestArea then
+							bestArea = area
+							bestObj = desc
+						end
+					end
+				end
+			end
+			if bestObj then
+				return bestObj
+			end
+		end
+	end
+	return nil
+end
+
 local function cleanupAndClose()
 	if isClosed then return end
 	isClosed = true
 	aimEnabled = false
-	altPaused = false
+	paused = false
+	isPickingFireBtn = false
 	releaseLock()
 
 	for _, conn in ipairs(connections) do
@@ -379,6 +576,19 @@ env.AimbotInstance = {
 	Cleanup = cleanupAndClose,
 }
 
+table.insert(connections, pickFireBtn.MouseButton1Click:Connect(function()
+	if isClosed then return end
+	isPickingFireBtn = not isPickingFireBtn
+	updateUI(isPickingFireBtn and "PickBtn" or "")
+end))
+
+table.insert(connections, clearFireBtn.MouseButton1Click:Connect(function()
+	if isClosed then return end
+	customFireButton = nil
+	isPickingFireBtn = false
+	updateUI("BtnReset")
+end))
+
 table.insert(connections, headBtn.MouseButton1Click:Connect(function()
 	selectAimMode("Head")
 end))
@@ -387,6 +597,18 @@ table.insert(connections, torsoBtn.MouseButton1Click:Connect(function()
 	selectAimMode("Torso")
 end))
 
+table.insert(connections, pauseBtn.MouseButton1Click:Connect(function()
+	if isClosed then return end
+	paused = not paused
+	if paused then
+		releaseLock()
+		updateUI("Paused")
+	else
+		updateUI("")
+	end
+end))
+
+table.insert(connections, quickGuiBtn.MouseButton1Click:Connect(toggleGuiVisibility))
 table.insert(connections, closeBtn.MouseButton1Click:Connect(cleanupAndClose))
 
 table.insert(connections, toggleBtn.MouseButton1Click:Connect(function()
@@ -395,8 +617,19 @@ end))
 
 table.insert(connections, UserInputService.InputBegan:Connect(function(input, gameProcessed)
 	if isClosed then return end
+
+	if isPickingFireBtn and (input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch) then
+		local picked = findGuiObjectAtPosition(input.Position)
+		if picked then
+			customFireButton = picked
+			isPickingFireBtn = false
+			updateUI("SavedBtn")
+		end
+		return
+	end
+
 	if input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt then
-		altPaused = true
+		paused = true
 		releaseLock()
 		updateUI("Alt")
 		return
@@ -413,14 +646,14 @@ end))
 table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 	if isClosed then return end
 	if input.KeyCode == Enum.KeyCode.LeftAlt or input.KeyCode == Enum.KeyCode.RightAlt then
-		altPaused = false
+		paused = false
 		updateUI("")
 	end
 end))
 
 table.insert(connections, RunService.RenderStepped:Connect(function()
 	if isClosed then return end
-	if not aimEnabled or altPaused then
+	if not aimEnabled or paused then
 		releaseLock()
 		return
 	end
