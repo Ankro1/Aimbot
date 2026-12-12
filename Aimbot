@@ -2,7 +2,6 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
-local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local env = (typeof(getgenv) == "function") and getgenv() or _G
 
@@ -25,11 +24,10 @@ end
 local PREDICTION_ENABLED = false       -- فعّلها فقط لو الطلقة بطيئة جداً ومحتاجة توقع حركة الهدف
 local BULLET_SPEED = 450               -- تُستخدم فقط لو PREDICTION_ENABLED = true
 local BODY_OFFSET = Vector3.new(0, 0, 0) -- تعديل بسيط فوق/تحت نقطة التصويب
-local SNAP_STRENGTH = 1.0              -- 1.0 توجيه مباشر على الهدف
-local AUTO_FIRE = true                 -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
-local HOLD_TO_SHOOT = false            -- true للرشاش/الضغط المستمر، false للضغطة الواحدة
+local AIM_SMOOTHNESS = 0.35            -- 0.1 إلى 1.0 (أقل = أنعم ومريح للمشي، 1.0 = توجيه مباشر)
+local AUTO_FIRE = true                 -- يطلق تلقائياً لما يلتقط هدف مكشوف
 local VISIBLE_GRACE_TIME = 0.14        -- مهلة قصيرة لمنع التبديل العشوائي أثناء الحركة
-local FIRE_COOLDOWN = 0.16             -- فاصل بين الضربات في وضع الضغطة الواحدة
+local FIRE_COOLDOWN = 0.18             -- فاصل بين الضربات
 local RENDER_BIND_NAME = "UniversalAimbotCameraStep"
 
 local aimMode = "Torso"                -- "Head" أو "Torso"
@@ -280,11 +278,6 @@ local function getAimPosition(character, part)
 	return basePos + (velocity * timeToHit)
 end
 
-local function getClickCoords()
-	local vp = getCurrentCamera().ViewportSize
-	return math.floor(vp.X * 0.5), math.floor(vp.Y * 0.5)
-end
-
 local function findAutoGameFireButton()
 	if customFireButton and customFireButton.Parent then
 		return customFireButton
@@ -313,26 +306,21 @@ local function findAutoGameFireButton()
 	return nil
 end
 
-local function triggerGuiObjectAtCenter(guiObj, pressDown)
+local function triggerGameFireButtonSafe(guiObj)
 	if not guiObj or not guiObj.Parent then return false end
-	local centerX = math.floor(guiObj.AbsolutePosition.X + guiObj.AbsoluteSize.X * 0.5)
-	local centerY = math.floor(guiObj.AbsolutePosition.Y + guiObj.AbsoluteSize.Y * 0.5)
-	if centerX <= 0 and centerY <= 0 then return false end
-
-	if guiObj:IsA("GuiButton") and pressDown then
+	local fired = false
+	if guiObj:IsA("GuiButton") then
 		pcall(function()
 			if typeof(firesignal) == "function" then
 				firesignal(guiObj.MouseButton1Down)
 				firesignal(guiObj.MouseButton1Click)
+				firesignal(guiObj.MouseButton1Up)
 				firesignal(guiObj.Activated)
+				fired = true
 			end
 		end)
 	end
-
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(centerX, centerY, 0, pressDown, game, 1)
-	end)
-	return true
+	return fired
 end
 
 local function fireEquippedToolIfAny()
@@ -352,79 +340,29 @@ end
 local function performSingleShot()
 	local firedTool = fireEquippedToolIfAny()
 	local fireObj = findAutoGameFireButton()
-	local firedBtn = triggerGuiObjectAtCenter(fireObj, true)
-
-	if firedBtn then
-		task.delay(0.05, function()
-			if not isClosed then
-				triggerGuiObjectAtCenter(fireObj, false)
-			end
-		end)
-		return true
-	end
-
-	if not firedTool then
-		local cx, cy = getClickCoords()
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-			task.delay(0.05, function()
-				if not isClosed then
-					pcall(function()
-						VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-					end)
-				end
-			end)
-		end)
-	end
-
-	return true
+	local firedBtn = triggerGameFireButtonSafe(fireObj)
+	return firedTool or firedBtn
 end
 
 local function setFiring(active)
 	if not AUTO_FIRE or isClosed then return end
-	local fireObj = findAutoGameFireButton()
-
-	if HOLD_TO_SHOOT then
-		if active and not isFiring then
-			isFiring = true
-			fireEquippedToolIfAny()
-			if fireObj then
-				triggerGuiObjectAtCenter(fireObj, true)
-			else
-				local cx, cy = getClickCoords()
-				pcall(function()
-					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 1)
-				end)
-			end
-		elseif not active and isFiring then
-			isFiring = false
-			if fireObj then
-				triggerGuiObjectAtCenter(fireObj, false)
-			end
-			local cx, cy = getClickCoords()
-			pcall(function()
-				VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-			end)
-		end
-	else
-		if active and not isFiring then
-			local now = os.clock()
-			if (now - lastShotTime) < FIRE_COOLDOWN then
-				return
-			end
-			lastShotTime = now
-			isFiring = true
-			task.spawn(function()
-				local ok = pcall(performSingleShot)
-				if not ok then
-					isFiring = false
-					return
-				end
-				task.wait(FIRE_COOLDOWN)
-				isFiring = false
-			end)
-		end
+	if not active then
+		isFiring = false
+		return
 	end
+
+	local now = os.clock()
+	if isFiring or (now - lastShotTime) < FIRE_COOLDOWN then
+		return
+	end
+
+	lastShotTime = now
+	isFiring = true
+	task.spawn(function()
+		pcall(performSingleShot)
+		task.wait(FIRE_COOLDOWN)
+		isFiring = false
+	end)
 end
 
 local function updateModeButtons()
@@ -469,17 +407,7 @@ end
 local function releaseLock()
 	activeTargetUserId = nil
 	hiddenSince = nil
-	if isFiring then
-		isFiring = false
-		local cx, cy = getClickCoords()
-		local fireObj = findAutoGameFireButton()
-		if fireObj then
-			triggerGuiObjectAtCenter(fireObj, false)
-		end
-		pcall(function()
-			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 1)
-		end)
-	end
+	isFiring = false
 end
 
 local function pickSingleTargetUserId()
@@ -625,10 +553,10 @@ local function stepAimbot()
 	local currentPos = cam.CFrame.Position
 	local desiredCFrame = CFrame.lookAt(currentPos, aimPos)
 
-	if SNAP_STRENGTH >= 1 then
+	if AIM_SMOOTHNESS >= 1 then
 		cam.CFrame = desiredCFrame
 	else
-		cam.CFrame = cam.CFrame:Lerp(desiredCFrame, math.clamp(SNAP_STRENGTH, 0.05, 1))
+		cam.CFrame = cam.CFrame:Lerp(desiredCFrame, math.clamp(AIM_SMOOTHNESS, 0.05, 1))
 	end
 
 	if not hiddenSince then
