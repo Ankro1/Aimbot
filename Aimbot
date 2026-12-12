@@ -2,6 +2,7 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local VirtualInputManager = game:GetService("VirtualInputManager")
 
 local env = (typeof(getgenv) == "function") and getgenv() or _G
 
@@ -24,11 +25,11 @@ end
 local PREDICTION_ENABLED = false       -- فعّلها فقط لو الطلقة بطيئة جداً ومحتاجة توقع حركة الهدف
 local BULLET_SPEED = 450               -- تُستخدم فقط لو PREDICTION_ENABLED = true
 local BODY_OFFSET = Vector3.new(0, 0, 0) -- تعديل بسيط فوق/تحت نقطة التصويب
-local AIM_SMOOTHNESS = 0.35            -- 0.1 إلى 1.0 (أقل = أنعم ومريح للمشي، 1.0 = توجيه مباشر)
-local AUTO_FIRE = true                 -- يطلق تلقائياً لما يلتقط هدف مكشوف
-local VISIBLE_GRACE_TIME = 0.14        -- مهلة قصيرة لمنع التبديل العشوائي أثناء الحركة
-local FIRE_COOLDOWN = 0.18             -- فاصل بين الضربات
-local RENDER_BIND_NAME = "UniversalAimbotCameraStep"
+local AIM_SMOOTHNESS = 0.92            -- 0.1 إلى 1.0 (0.92 سريع جداً ومباشر، 1.0 فوري)
+local AUTO_FIRE = true                 -- يضغط ضرب تلقائياً لما يلتقط هدف مكشوف
+local VISIBLE_GRACE_TIME = 0.12        -- مهلة قصيرة لمنع التبديل العشوائي أثناء الحركة
+local FIRE_COOLDOWN = 0.12             -- فاصل سريع بين الضربات
+local RENDER_BIND_NAME = "FastMobileAimbotStep"
 
 local aimMode = "Torso"                -- "Head" أو "Torso"
 local aimEnabled = false
@@ -41,6 +42,7 @@ local hiddenSince = nil
 local isFiring = false
 local isPickingTarget = false
 local lastShotTime = 0
+local touchIdCounter = 100
 local connections = {}
 
 -- إنشاء واجهة GUI متوافقة مع الموبايل/التلفون والكمبيوتر
@@ -63,7 +65,7 @@ local titleLabel = Instance.new("TextLabel")
 titleLabel.Size = UDim2.new(1, -36, 0, 32)
 titleLabel.Position = UDim2.new(0, 0, 0, 0)
 titleLabel.BackgroundColor3 = Color3.fromRGB(40, 40, 50)
-titleLabel.Text = "Universal Aimbot (C: GUI)"
+titleLabel.Text = "Fast Mobile Aimbot (C: GUI)"
 titleLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
 titleLabel.Font = Enum.Font.GothamBold
 titleLabel.TextSize = 13
@@ -117,7 +119,7 @@ local pickFireBtn = Instance.new("TextButton")
 pickFireBtn.Size = UDim2.new(0.68, -13, 0, 32)
 pickFireBtn.Position = UDim2.new(0, 10, 0, 116)
 pickFireBtn.BackgroundColor3 = Color3.fromRGB(70, 65, 110)
-pickFireBtn.Text = "Pick Map Fire Btn"
+pickFireBtn.Text = "Pick Shoot Btn"
 pickFireBtn.TextColor3 = Color3.fromRGB(255, 255, 255)
 pickFireBtn.Font = Enum.Font.GothamBold
 pickFireBtn.TextSize = 11
@@ -278,37 +280,62 @@ local function getAimPosition(character, part)
 	return basePos + (velocity * timeToHit)
 end
 
+-- البحث عن زر Shoot الفعلي وتجنب حاويات الأزرار الكبيرة
 local function findAutoGameFireButton()
 	if customFireButton and customFireButton.Parent then
 		return customFireButton
 	end
 
-	local keywords = {
-		"fire", "shoot", "attack", "trigger", "hit", "punch", "slash",
-		"cast", "use", "blast", "bang", "gun", "weapon", "fight"
-	}
+	local priorityWords = { "shoot", "fire", "attack", "trigger" }
+	local bestCandidate = nil
+	local bestScore = -1
 
 	for _, gui in ipairs(playerGui:GetChildren()) do
 		if gui ~= screenGui and gui:IsA("ScreenGui") and gui.Enabled then
 			for _, desc in ipairs(gui:GetDescendants()) do
-				if desc:IsA("GuiObject") and desc.Visible and desc.AbsoluteSize.X > 14 and desc.AbsoluteSize.Y > 14 then
+				if desc:IsA("GuiObject") and desc.Visible and desc.AbsoluteSize.X > 10 and desc.AbsoluteSize.Y > 10 then
 					local n = string.lower(desc.Name)
 					local txt = (desc:IsA("TextLabel") or desc:IsA("TextButton")) and string.lower(desc.Text) or ""
-					for _, kw in ipairs(keywords) do
-						if string.find(n, kw, 1, true) or string.find(txt, kw, 1, true) then
-							return desc
+					if n ~= "buttons" and txt ~= "buttons" then
+						local score = 0
+						for _, kw in ipairs(priorityWords) do
+							if string.find(n, kw, 1, true) or string.find(txt, kw, 1, true) then
+								score += 10
+							end
+						end
+						if desc:IsA("GuiButton") then
+							score += 4
+						end
+						if score > bestScore then
+							bestScore = score
+							bestCandidate = desc
 						end
 					end
 				end
 			end
 		end
 	end
+
+	if bestScore >= 10 then
+		return bestCandidate
+	end
 	return nil
 end
 
-local function triggerGameFireButtonSafe(guiObj)
+local function nextTouchId()
+	touchIdCounter += 1
+	if touchIdCounter > 9000 then
+		touchIdCounter = 101
+	end
+	return touchIdCounter
+end
+
+local function tapAtGuiObjectCenter(guiObj)
 	if not guiObj or not guiObj.Parent then return false end
-	local fired = false
+	local x = math.floor(guiObj.AbsolutePosition.X + guiObj.AbsoluteSize.X * 0.5)
+	local y = math.floor(guiObj.AbsolutePosition.Y + guiObj.AbsoluteSize.Y * 0.5)
+	if x <= 0 and y <= 0 then return false end
+
 	if guiObj:IsA("GuiButton") then
 		pcall(function()
 			if typeof(firesignal) == "function" then
@@ -316,11 +343,25 @@ local function triggerGameFireButtonSafe(guiObj)
 				firesignal(guiObj.MouseButton1Click)
 				firesignal(guiObj.MouseButton1Up)
 				firesignal(guiObj.Activated)
-				fired = true
 			end
 		end)
 	end
-	return fired
+
+	local tid = nextTouchId()
+	pcall(function()
+		VirtualInputManager:SendTouchEvent(tid, Enum.UserInputState.Begin.Value, x, y)
+		VirtualInputManager:SendMouseButtonEvent(x, y, 0, true, game, 1)
+	end)
+
+	task.delay(0.035, function()
+		if isClosed then return end
+		pcall(function()
+			VirtualInputManager:SendTouchEvent(tid, Enum.UserInputState.End.Value, x, y)
+			VirtualInputManager:SendMouseButtonEvent(x, y, 0, false, game, 1)
+		end)
+	end)
+
+	return true
 end
 
 local function fireEquippedToolIfAny()
@@ -338,10 +379,10 @@ local function fireEquippedToolIfAny()
 end
 
 local function performSingleShot()
-	local firedTool = fireEquippedToolIfAny()
 	local fireObj = findAutoGameFireButton()
-	local firedBtn = triggerGameFireButtonSafe(fireObj)
-	return firedTool or firedBtn
+	local firedBtn = tapAtGuiObjectCenter(fireObj)
+	local firedTool = fireEquippedToolIfAny()
+	return firedBtn or firedTool
 end
 
 local function setFiring(active)
@@ -385,13 +426,13 @@ local function updateModeButtons()
 
 	if isPickingFireBtn then
 		pickFireBtn.BackgroundColor3 = Color3.fromRGB(215, 150, 30)
-		pickFireBtn.Text = "Tap Map Fire Btn..."
+		pickFireBtn.Text = "Tap Shoot Btn..."
 	elseif customFireButton then
 		pickFireBtn.BackgroundColor3 = Color3.fromRGB(55, 145, 95)
 		pickFireBtn.Text = "Btn: " .. customFireButton.Name
 	else
 		pickFireBtn.BackgroundColor3 = Color3.fromRGB(70, 65, 110)
-		pickFireBtn.Text = "Pick Map Fire Btn"
+		pickFireBtn.Text = "Pick Shoot Btn"
 	end
 end
 
@@ -673,4 +714,4 @@ table.insert(connections, UserInputService.InputEnded:Connect(function(input)
 	end
 end))
 
-RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.Camera.Value + 1, stepAimbot)
+RunService:BindToRenderStep(RENDER_BIND_NAME, Enum.RenderPriority.Camera.Value + 2, stepAimbot)
